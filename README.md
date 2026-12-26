@@ -2,7 +2,7 @@
 
 **Discovering Programmatic Policies from Reinforcement Learning-Based Traffic Signal Controllers** · NeurIPS 2026
 
-PPL-TSC uses a language model to generate interpretable traffic signal rules, then scores them based on agreement with the teacher’s actions and average travel time in simulation.
+PPL-TSC discovers interpretable, executable programs that capture how trained deep reinforcement learning (DRL) controllers select traffic signal phases.
 
 ## Installation
 
