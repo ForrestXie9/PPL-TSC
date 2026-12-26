@@ -2,7 +2,7 @@
 
 **Discovering Programmatic Policies from Reinforcement Learning-Based Traffic Signal Controllers** · NeurIPS 2026
 
-PPL-TSC discovers explicit, executable rules that capture how trained deep reinforcement learning (DRL) controllers select traffic signal phases.
+This paper proposes PPL-TSC, a programming policy learning framework for discovering explicit and executable control rules from trained deep reinforcement learning (DRL) traffic signal controllers.
 
 ## Installation
 
