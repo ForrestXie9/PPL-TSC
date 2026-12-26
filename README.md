@@ -2,7 +2,7 @@
 
 Code for **Discovering Programmatic Policies from Reinforcement Learning-Based Traffic Signal Controllers** (NeurIPS 2026).
 
-This release implements **Tailored** distillation. Each source network and flow gets its own symbolic policy. Batch runs repeat that search independently. The paper’s Unified search is not included.
+PPL-TSC uses a language model to generate interpretable traffic signal rules, then scores them based on agreement with the teacher’s actions and average travel time in simulation.
 
 ## Install
 
