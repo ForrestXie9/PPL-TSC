@@ -20,18 +20,6 @@ PROFILE_PATH = ROOT / "configs/api.local.json"
 PROFILE_FIELDS = {"endpoint", "request_path", "model", "api_key_env", "temperature", "auth_mode"}
 
 
-def _read_env_key():
-    key = os.getenv("LLM_API_KEY", "").strip()
-    if key or not ENV_PATH.is_file():
-        return key
-    for line in ENV_PATH.read_text().splitlines():
-        name, separator, value = line.strip().removeprefix("export ").partition("=")
-        if separator and name.strip() == "LLM_API_KEY":
-            parts = shlex.split(value, comments=True)
-            return parts[0] if parts else ""
-    return ""
-
-
 def _read_profile():
     if not PROFILE_PATH.is_file():
         return {}
@@ -57,7 +45,8 @@ def _write_private(path, text):
 
 def _save(key, profile):
     lines = ENV_PATH.read_text().splitlines() if ENV_PATH.is_file() else []
-    lines = [line for line in lines if line.strip().removeprefix("export ").partition("=")[0].strip() != "LLM_API_KEY"]
+    lines = [line for line in lines if line.strip().removeprefix("export ").partition("=")[0].strip() not in {"LLM_API_KEY", "LLM_API_KEY_HOST"}]
+    lines.append("export LLM_API_KEY_HOST=" + shlex.quote(profile["endpoint"]))
     lines.append("export LLM_API_KEY=" + shlex.quote(key))
     _write_private(ENV_PATH, "\n".join(lines) + "\n")
     _write_private(PROFILE_PATH, json.dumps(profile, indent=2, allow_nan=False) + "\n")
@@ -80,9 +69,17 @@ def main():
     parser.add_argument("--show", action="store_true", help="Show saved settings and whether a key is present")
     args = parser.parse_args()
     existing = _read_profile()
+    from ppl_tsc.cli import _load_local_env
+    from utilities.utils import bound_api_setting, is_local_api_host, normalize_llm_api_host
+    _load_local_env(ENV_PATH)
     if args.show:
         print(json.dumps(existing, indent=2))
-        print("API key: " + ("configured" if _read_env_key() else "missing"))
+        try:
+            configured = bound_api_setting(existing.get("endpoint", ""))
+        except ValueError:
+            print("API key: reconfiguration required")
+        else:
+            print("API key: " + ("configured" if configured else "missing"))
         return 0
 
     endpoint = args.endpoint or str(existing.get("endpoint", ""))
@@ -92,7 +89,6 @@ def main():
             endpoint = _prompt("API address", endpoint)
         if not args.model:
             model = _prompt("Model name", model)
-    from utilities.utils import normalize_llm_api_host
     endpoint = normalize_llm_api_host(endpoint)
     model = model.strip()
     if not endpoint or not model:
@@ -106,12 +102,16 @@ def main():
     auth = args.auth_mode or str(existing.get("auth_mode", "bearer")).replace("-", "_")
     if auth not in {"bearer", "api_key"}:
         parser.error("Authentication must be bearer or api_key")
-    key = _read_env_key()
+    try:
+        key = bound_api_setting(endpoint)
+    except ValueError:
+        key = ""
+        if not args.non_interactive:
+            print("The previous key is not bound to this host. Enter a key for the new address.")
     if not key and not args.non_interactive:
         key = getpass("API key (input hidden; leave empty for a local API without authentication): ").strip()
-    from utilities.utils import is_local_api_host
     if not key and not is_local_api_host(endpoint):
-        parser.error("Set LLM_API_KEY or run interactively to enter a key")
+        parser.error("Set LLM_API_KEY and LLM_API_KEY_HOST together or run interactively")
 
     profile = dict(endpoint=endpoint, model=model, request_path=path,
                    api_key_env="LLM_API_KEY", temperature=temperature, auth_mode=auth)

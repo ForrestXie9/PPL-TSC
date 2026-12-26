@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from utilities.utils import is_local_api_host, normalize_llm_api_host, resolve_llm_connection_settings
+from utilities.utils import (
+    bound_api_setting, is_local_api_host, normalize_llm_api_host, resolve_llm_connection_settings,
+)
 
 _CACHE_CONTEXT = "standalone"
 _CACHE_CALL_INDEX = 0
@@ -302,9 +304,9 @@ class GeneralAPIInterface(LLMInterface):
         raise RuntimeError("Failed to get LLM response")
 
 
-def _parse_extra_headers_from_env() -> dict:
+def _parse_extra_headers_from_env(endpoint) -> dict:
     """Parse LLM_EXTRA_HEADERS as a JSON object with string header names."""
-    raw = os.getenv("LLM_EXTRA_HEADERS", "").strip()
+    raw = bound_api_setting(endpoint, "LLM_EXTRA_HEADERS")
     if not raw:
         return {}
     try:
@@ -389,7 +391,7 @@ def run_llm(
     Offline replay never permits network access."""
     api_endpoint, api_key, model = resolve_llm_connection_settings(api_endpoint, api_key, model)
     auth_mode = auth_mode or os.getenv("LLM_AUTH_MODE", "bearer")
-    merged_extra = _parse_extra_headers_from_env()
+    merged_extra = _parse_extra_headers_from_env(api_endpoint)
     if extra_headers:
         merged_extra = {**merged_extra, **extra_headers}
     req_path = request_path or os.getenv("LLM_REQUEST_PATH", "/v1/chat/completions")
@@ -397,8 +399,7 @@ def run_llm(
 
     if not api_key and not is_local_api_host(api_endpoint) and os.getenv("LLM_CACHE_MODE", "").strip().lower() != "readonly":
         raise ValueError(
-            "LLM API key not provided. Set LLM_API_KEY environment variable or pass api_key parameter.\n"
-            "Example: export LLM_API_KEY='your-api-key'"
+            "LLM API key not provided. Run configure_api.py or set LLM_API_KEY and LLM_API_KEY_HOST together."
         )
 
     cache_payload = {

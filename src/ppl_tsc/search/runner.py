@@ -62,6 +62,65 @@ def require_ecolight_action_contract(action_mode: str, first_timestep: Dict) -> 
         raise ValueError("Aligned EcoLight binary rollout requires binary_keep_switch")
 
 
+def prepare_verifier(data_loader, teacher_model, observation_features, action_mode,
+                     source_preparation, *, intersection_id=None):
+    """Build the same frozen statistics and probe plan for dry runs and search."""
+    feature_extractor = build_feature_extractor(
+        teacher_model=teacher_model,
+        observation_feature_list=observation_features,
+        feature_stats=None,
+        normalize_features=False,
+    )
+
+    feature_stats_by_kind = data_loader.compute_feature_stats(observation_features)
+    from ppl_tsc.data.statistics import source_feature_contract
+
+    feature_stats, actual_feature_keys = source_feature_contract(
+        feature_extractor, feature_stats_by_kind, data_loader
+    )
+    if action_mode == "binary_keep_switch":
+        binary_stats = data_loader.compute_binary_feature_stats()
+        missing_binary = sorted({"green_vehicle", "red_vehicle"} - set(binary_stats))
+        if missing_binary:
+            raise ValueError(
+                "binary_keep_switch requires exact EcoLight binary features "
+                f"in the rollout; missing: {missing_binary}"
+            )
+        feature_stats.update(binary_stats)
+    feature_extractor.feature_stats = feature_stats
+    source_preparation["statistics_check"] = check_prepared_statistics(
+        source_preparation, feature_extractor, feature_stats
+    )
+
+    feature_kinds = {spec.name: spec.kind for spec in feature_extractor.specs}
+    feature_ranges = {
+        name: (float(stats.get("min", 0.0)), float(stats.get("max", 1.0)))
+        for name, stats in feature_stats.items()
+    }
+
+    constraint_validator = ConstraintValidator(
+        teacher_model=teacher_model,
+        observation_feature_list=observation_features,
+        json_file_path=data_loader.json_file_path,
+        intersection_id=intersection_id,
+        feature_ranges=feature_ranges,
+        feature_kinds=feature_kinds,
+        actual_feature_keys=actual_feature_keys,
+        data_loader=data_loader,
+        feature_stats=feature_stats,
+        action_mode=action_mode,
+    )
+
+    constraint_validator.prepare_source_checks()
+    source_preparation["verifier"] = "source_coverage"
+    source_preparation["active_phase_preparation"] = {
+        "status": constraint_validator._active_phase_prepared["status"],
+        "planned_pairs": len(constraint_validator._active_phase_prepared["probes"]),
+    }
+    source_preparation["zero_demand_source_samples"] = len(constraint_validator._traffic_cases[2])
+    return feature_extractor, constraint_validator
+
+
 def run_distillation_single(
     teacher_data_path: str,
     teacher_model: str,
@@ -180,61 +239,13 @@ def run_distillation_single(
         print(f"Using provided teacher travel time: {teacher_travel_time:.2f} seconds")
 
     print("\nComputing feature statistics for normalization...")
-    feature_extractor = build_feature_extractor(
-        teacher_model=teacher_model,
-        observation_feature_list=observation_features,
-        feature_stats=None,
-        normalize_features=False,
-    )
-    feature_names = feature_extractor.feature_names
-
-    feature_stats_by_kind = data_loader.compute_feature_stats(observation_features)
-    from ppl_tsc.data.statistics import source_feature_contract
-
-    feature_stats, actual_feature_keys = source_feature_contract(
-        feature_extractor, feature_stats_by_kind, data_loader
-    )
-    feature_names = feature_extractor.feature_names
-    if args.action_mode == "binary_keep_switch":
-        binary_stats = data_loader.compute_binary_feature_stats()
-        missing_binary = sorted({"green_vehicle", "red_vehicle"} - set(binary_stats))
-        if missing_binary:
-            raise ValueError(
-                "binary_keep_switch requires exact EcoLight binary features "
-                f"in the rollout; missing: {missing_binary}"
-            )
-        feature_stats.update(binary_stats)
-    feature_extractor.feature_stats = feature_stats
-    source_preparation["statistics_check"] = check_prepared_statistics(
-        source_preparation, feature_extractor, feature_stats
-    )
-
-    allowed_keys_for_check = actual_feature_keys
-    feature_kinds = {spec.name: spec.kind for spec in feature_extractor.specs}
-    feature_ranges = {
-        name: (float(stats.get("min", 0.0)), float(stats.get("max", 1.0)))
-        for name, stats in feature_stats.items()
-    }
-
-    constraint_validator = ConstraintValidator(
-        teacher_model=teacher_model,
-        observation_feature_list=observation_features,
-        json_file_path=teacher_data_path,
+    feature_extractor, constraint_validator = prepare_verifier(
+        data_loader, teacher_model, observation_features, args.action_mode, source_preparation,
         intersection_id=args.intersection_id,
-        feature_ranges=feature_ranges,
-        feature_kinds=feature_kinds,
-        actual_feature_keys=allowed_keys_for_check,
-        data_loader=data_loader,
-        feature_stats=feature_stats,
-        action_mode=args.action_mode,
     )
-
-    constraint_validator.prepare_source_checks()
-    source_preparation["verifier"] = "source_coverage"
-    source_preparation["active_phase_preparation"] = {
-        "status": constraint_validator._active_phase_prepared["status"],
-        "planned_pairs": len(constraint_validator._active_phase_prepared["probes"]),
-    }
+    feature_names = feature_extractor.feature_names
+    feature_stats = feature_extractor.feature_stats
+    actual_feature_keys = constraint_validator.actual_feature_keys
     preparation_path = Path(args.output_dir) / "source_preparation.json"
     preparation_path.parent.mkdir(parents=True, exist_ok=True)
     preparation_path.write_text(json.dumps(source_preparation, indent=2, allow_nan=False) + "\n")
@@ -619,7 +630,7 @@ def main(argv=None, *, method_profile="custom"):
     )
 
     parser.add_argument(
-        "--llm_api_key", type=str, default=None, help="LLM API key (or set LLM_API_KEY env var)"
+        "--llm_api_key", type=str, default=None, help="LLM API key (or set LLM_API_KEY and LLM_API_KEY_HOST together)"
     )
 
     parser.add_argument(

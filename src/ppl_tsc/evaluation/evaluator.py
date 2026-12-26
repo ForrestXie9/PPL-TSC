@@ -23,7 +23,7 @@ class Evaluator:
         constraint_validator=None,
         simulator: Optional[StudentSimulator] = None,
         verbose: bool = False,
-        epsilon: float = 1e-6,
+        epsilon: float = 1e-4,
         action_weight: float = 1.0,
         performance_weight: float = 1.0,
         random_seed: int = 0,

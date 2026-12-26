@@ -25,6 +25,8 @@ def main():
     from ppl_tsc.llm.generator import LLMGenerator
     from ppl_tsc.runtime.utility import FunctionUtility
     from ppl_tsc.verification.bounds import check_division_safety
+    from ppl_tsc.verification.validator import ConstraintValidator
+    from ppl_tsc.data.preparation import SourcePreparationError
 
     for path in (ROOT / "configs/examples").glob("*.json"):
         validate_config(json.loads(path.read_text()))
@@ -54,6 +56,11 @@ def main():
     )
     generated = generator._generate_single_expression()
     require(generated is not None and len(requests) == 1, "Candidate parsing failed")
+    require(
+        "compute_utility(state, phase_id=None, feature_stats=None)" in requests[0]
+        and "Compute_utility(" not in requests[0],
+        "Prompt and parser signatures disagree",
+    )
     require(check_division_safety(generated)["valid"], "Valid arithmetic rejected")
     unsafe = "def compute_utility(state):\n    return 1.0 / state['x']\n"
     require(not check_division_safety(unsafe)["valid"], "Unguarded division accepted")
@@ -71,6 +78,26 @@ def main():
         intersection_ids={0}, get_action_consistency_data=lambda *args, **kwargs: [(states, 1)] * 8
     )
     evaluator = Evaluator(loader, 100.0, SimpleNamespace(feature_stats=None), random_seed=42)
+    require(evaluator._compute_relative_performance_factor(90.0) == 10.0 / 100.0001,
+            "Relative ATT improvement mismatch")
+    verifier = ConstraintValidator(
+        "MPLight", ["lane_link_2_pressure"], "", actual_feature_keys=["pressure"],
+        feature_stats={"pressure_raw": {"min": 0.0, "max": 0.1}}, data_loader=loader,
+    )
+    verifier.prepare_source_checks()
+    boundaries = dict(verifier._traffic_cases[1])
+    require(boundaries["all_max"]["features_by_direction"]["north"]["pressure"] == 0.1,
+            "Source maximum mismatch")
+    empty = {0: {**states[0], "features_by_direction": {"north": {"pressure": 0.0}}}}
+    verifier.data_loader = SimpleNamespace(
+        intersection_ids={0}, get_action_consistency_data=lambda *a, **k: [(empty, 0)]
+    )
+    try:
+        verifier.prepare_source_checks()
+    except SourcePreparationError as exc:
+        require("No positive demand" in str(exc), "Unexpected source preparation failure")
+    else:
+        raise RuntimeError("Empty demand comparison accepted")
     utility = FunctionUtility(generated)
     try:
         require(utility.select_action(states, raise_on_error=True) == 0, "Raw action mismatch")
@@ -109,6 +136,8 @@ def main():
                     "dependencies",
                     "example_configs",
                     "candidate_parsing",
+                    "source_boundaries",
+                    "empty_demand_rejection",
                     "numeric_guard",
                     "isolated_utility",
                     "phase_offsets",

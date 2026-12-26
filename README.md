@@ -2,7 +2,7 @@
 
 Code for **Discovering Programmatic Policies from Reinforcement Learning-Based Traffic Signal Controllers** (NeurIPS 2026).
 
-Train a DRL teacher, collect its trajectories, and distill an executable symbolic traffic controller.
+This release implements **Tailored** distillation. Each source network and flow gets its own symbolic policy. Batch runs repeat that search independently. The paper’s Unified search is not included.
 
 ## Install
 
@@ -15,7 +15,7 @@ source .venv/bin/activate
 
 ## Train and distill
 
-Example: MPLight on Hangzhou1, flow 0. Run these commands from the repository root.
+Run this MPLight example on Hangzhou1, flow 0 from the repository root. Only load checkpoints from trusted sources.
 
 ```bash
 python train_teacher.py --teacher MPLight --scenario Hangzhou1 --flow 0 --output-dir outputs/teacher
@@ -26,39 +26,39 @@ python run.py --config outputs/student/config.json
 ```
 
 `configure_api.py` asks for your API address, model name and key, and saves them locally.
+Keys are bound to the API host and port. Re-run setup when switching hosts or upgrading an older unbound key. For unattended use, set `LLM_API_KEY` and `LLM_API_KEY_HOST` together. Optional `LLM_EXTRA_HEADERS` also require `LLM_EXTRA_HEADERS_HOST`.
 Distillation makes paid LLM requests. API setup sends no request unless `--test` is added.
 Add `--dry-run` to `run.py` to check a configuration without calling the API.
 `python scripts/check_environment.py` runs a local self-check without API calls.
 Run records include source and input hashes for reproducibility.
 
-Teachers: **CoLight, FRAP, MPLight, TinyLight, EcoLight**.
-Student variants: `CoLight`, `FRAP`, `MPLight`, `TinyLight`, `EcoLight-original`,
-`EcoLight-native`, `EcoLight-phase-selection`. Use the matching `--teacher` and `--variant`.
+For CoLight, FRAP, MPLight and TinyLight, use the teacher name as `--variant`.
+For `--teacher EcoLight`, choose `EcoLight-original` (current vs. next phase), `EcoLight-native` (keep or switch using green/red vehicle totals) or `EcoLight-phase-selection` (all phases).
 
-Default search: population 5, generations 5; CMA-ES population 20, maximum 20 iterations.
+Search uses five candidates over five generations including initialization. CMA-ES uses a population of 20 for up to 20 iterations.
 Configuration templates are in `configs/examples/`; all commands share `configs/traffic.json`.
-The default fitness is ABF + exp(min(Delta, 0)), where Delta is relative ATT improvement.
+Fitness is `ABF + exp(min(Delta, 0))`, with `Delta = (teacher_ATT - student_ATT) / (abs(teacher_ATT) + 1e-4)`.
 Each source intersection and physical phase has an offset in [-0.5, 0.5].
-
+The verifier tests sampled source states and boundary cases. Signed pressure is compared in increasing numerical order. Passing these checks does not guarantee safety or performance in every state.
 
 ## Evaluate
 
 Replace `POLICY.json` with the generated `deployment_model*.json` path.
-Changing `--flow` evaluates the fixed policy on another flow of the same network.
+Changing `--flow` retains the formula, source statistics and calibrated offsets on the same network.
 
 ```bash
 python evaluate.py --deployment POLICY.json --scenario Hangzhou1 --flow 1 --output outputs/evaluation.json
 ```
 
-For another network, export the shared formula and frozen feature statistics explicitly;
-source intersection offsets are removed by this export.
+For a different network, export the formula and frozen source statistics. The export removes source intersection offsets. No target calibration is performed.
 
 ```bash
 python scripts/export_formula_transfer.py --deployment POLICY.json --output outputs/transfer.json
 python evaluate.py --deployment outputs/transfer.json --scenario Atlanta --flow 0 --steps 900 --output outputs/transfer_result.json
 ```
 
-`evaluate_teacher.py --help` describes the teacher evaluation protocols.
+For teacher evaluation, `--protocol same_network` keeps each intersection’s own agent.
+For cross-network comparisons with FRAP, MPLight and EcoLight, `--protocol source_agent0` copies source agent 0 to each compatible target intersection. Incompatible weights are rejected. See `python evaluate_teacher.py --help`.
 Use `--help` on each command for additional options.
 
 ## Code
@@ -72,4 +72,4 @@ Use `--help` on each command for additional options.
 - `scripts/`: installation, preparation, and transfer export.
 
 No pretrained weights, collected trajectories, generated policies, or API keys are included.
-Third-party attribution and licensing notes are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution and bundled licenses. Project, teacher code and dataset license terms remain unconfirmed.

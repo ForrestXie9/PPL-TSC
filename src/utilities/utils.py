@@ -56,12 +56,26 @@ def is_local_api_host(api_endpoint: str) -> bool:
         return False
 
 
+def bound_api_setting(endpoint: str, name: str = "LLM_API_KEY") -> str:
+    """Never forward saved credentials to a different host or port."""
+    key = os.getenv(name, "").strip()
+    if not key:
+        return ""
+    host = normalize_llm_api_host(os.getenv(name + "_HOST"))
+    if not host or host.lower() != normalize_llm_api_host(endpoint).lower():
+        raise ValueError(
+            f"{name} is not bound to this API host. Run configure_api.py or "
+            f"set {name} and {name}_HOST together for this endpoint."
+        )
+    return key
+
+
 def resolve_llm_connection_settings(
     args_endpoint: Optional[str], args_key: Optional[str], args_model: Optional[str]
 ):
     """Resolve explicit CLI values followed by the user's environment values."""
     endpoint = normalize_llm_api_host(args_endpoint or os.getenv("LLM_API_ENDPOINT"))
-    key = (args_key or os.getenv("LLM_API_KEY") or "").strip()
+    key = args_key.strip() if args_key is not None else bound_api_setting(endpoint)
     model = (args_model or os.getenv("LLM_MODEL") or "").strip()
     if not endpoint or not model:
         raise ValueError("API address and model are required. Run configure_api.py or set LLM_API_ENDPOINT and LLM_MODEL.")
@@ -70,7 +84,7 @@ def resolve_llm_connection_settings(
 
 def llm_api_key_missing_message() -> str:
     """Describe the supported credential configuration without referencing source profiles."""
-    return "LLM API key missing. Run configure_api.py, set LLM_API_KEY, or pass --llm_api_key."
+    return "LLM API key missing. Run configure_api.py, set LLM_API_KEY and LLM_API_KEY_HOST together, or pass --llm_api_key."
 
 
 def validate_cityflow_roadnet_file(data_dir: str, roadnet_file: str = "roadnet.json") -> None:

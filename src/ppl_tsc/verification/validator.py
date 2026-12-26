@@ -8,6 +8,7 @@ from ppl_tsc.verification.probes import ExpressionValidatorTests
 from ppl_tsc.verification.bounds import DivisionCheck, check_division_safety
 from ppl_tsc.verification.numerical import signed_boundary_states
 from ppl_tsc.verification.semantics import (
+    TOLERANCE,
     phase_monotonicity,
     binary_monotonicity,
     demand_discrimination,
@@ -581,7 +582,7 @@ class ConstraintValidator:
             )
 
         violations: List[str] = []
-        if include_boundary and self.data_loader and self.feature_stats:
+        if include_boundary:
             bdry_ok, bdry_v = self._check_boundary_extreme_function_utility(
                 utility_function, max_samples=12, verbose=verbose
             )
@@ -632,7 +633,7 @@ class ConstraintValidator:
         """Validate the aligned EcoLight binary head on exact rollout states."""
         violations: List[str] = []
         if include_boundary:
-            boundary_ok, boundary_violations = self._check_binary_boundary_extreme(
+            boundary_ok, boundary_violations = self._check_boundary_extreme_function_utility(
                 utility_function,
                 max_samples=12,
             )
@@ -706,298 +707,101 @@ class ConstraintValidator:
         return binary_monotonicity(self, utility_function, max_feature_checks)
 
     def _check_boundary_extreme_function_utility(
-        self,
-        utility_function: Any,
-        max_samples: int = 15,
-        verbose: bool = False,
+        self, utility_function: Any, max_samples: int = 15, verbose: bool = False
     ) -> Tuple[bool, List[str]]:
-        """Evaluate zero, maximum and mixed boundary states to detect exceptions and nonfinite results."""
-        if self.action_mode == "binary_keep_switch":
-            return self._check_binary_boundary_extreme(
-                utility_function,
-                max_samples=max_samples,
-            )
-
-        violations: List[str] = []
-        if not (self.data_loader and self.feature_stats):
-            return True, []
-
-        keys = list(self.actual_feature_keys or []) or list(self.feature_stats.keys())
-        if not keys:
-            return True, []
-
-        template_state = None
-        template_phase_id = 0
-        for inter_id in sorted(self.data_loader.intersection_ids)[:2]:
-            action_data = self.data_loader.get_action_consistency_data(inter_id, max_timesteps=30)
-            for item in action_data[:3]:
-                state_dict = item[0]
-                for pid, st in state_dict.items():
-                    if st.get("features_by_direction") and st.get("controlled_directions"):
-                        template_state = copy.deepcopy(st)
-                        template_phase_id = pid
-                        break
-                if template_state:
-                    break
-            if template_state:
-                break
-
-        if not template_state:
-            return True, []
-
-        fbd = template_state.get("features_by_direction", {})
-        controlled = template_state.get("controlled_directions", []) or list(fbd.keys())
-
-        max_vals = {}
-        for k in keys:
-            stat = self.feature_stats.get(k, {})
-            max_vals[k] = float(stat.get("max", 500.0))
-            if max_vals[k] < 1e-6:
-                max_vals[k] = 1.0
-
-        def _make_fbd(val_by_key: Dict[str, float]) -> Dict:
-            out = {}
-            for d in controlled:
-                out[d] = {k: val_by_key.get(k, 0.0) for k in keys}
-                if "waiting_time" in out[d] and "sum_waiting_time" in out[d]:
-                    value = max(out[d]["waiting_time"], out[d]["sum_waiting_time"])
-                    out[d]["waiting_time"] = out[d]["sum_waiting_time"] = value
-            return out
-
-        cases = [
-            ("all_zero", {k: 0.0 for k in keys}),
-            ("all_max", {k: max_vals.get(k, 1.0) for k in keys}),
-            ("mixed_half", {k: max_vals.get(k, 1.0) * 0.5 for k in keys}),
-        ]
-        for i, k in enumerate(keys[:5]):
-            c = {x: 0.0 for x in keys}
-            c[k] = max_vals.get(k, 1.0)
-            cases.append((f"only_{k}_max", c))
-
-        tested = 0
-        for case_name, val_by_key in cases:
-            if tested >= max_samples:
-                break
-            st = copy.deepcopy(template_state)
-            st["features_by_direction"] = _make_fbd(val_by_key)
+        """Always run the complete boundary suite, including signed pressure probes."""
+        self.prepare_source_checks()
+        phase, cases, _ = self._traffic_cases
+        binary = self.action_mode == "binary_keep_switch"
+        violations = []
+        probes = list(cases)
+        if not binary:
+            probes.extend(signed_boundary_states(cases[0][1], phase, self.actual_feature_keys))
+        for name, state in probes:
             try:
-                q = utility_function.compute(
-                    st,
-                    phase_id=template_phase_id,
-                    feature_stats=self.feature_stats,
-                    raise_on_error=True,
-                )
-                if not np.isfinite(float(q)):
-                    violations.append(f"Boundary '{case_name}': Q={q} (non-finite)")
-            except Exception as e:
-                violations.append(f"Boundary '{case_name}': {type(e).__name__}: {e}")
-            tested += 1
-
-        # Pressure is signed even if the source trajectory happened to contain
-        # only nonnegative values. Do not truncate these mandatory checks by
-        # max_samples or assume that current_phase equals the evaluated phase.
-        for case_name, st in signed_boundary_states(template_state, template_phase_id, keys):
-            try:
-                q = utility_function.compute(
-                    st,
-                    phase_id=template_phase_id,
-                    feature_stats=self.feature_stats,
-                    raise_on_error=True,
-                )
-                if not np.isfinite(float(q)):
-                    violations.append(f"Boundary '{case_name}': Q={q} (non-finite)")
-            except Exception as e:
-                violations.append(f"Boundary '{case_name}': {type(e).__name__}: {e}")
-            if len(violations) >= 8:
-                break
-
-        return len(violations) == 0, violations
-
-    def _check_binary_boundary_extreme(
-        self,
-        utility_function: Any,
-        max_samples: int = 15,
-    ) -> Tuple[bool, List[str]]:
-        if not (self.data_loader and self.feature_stats):
-            return True, []
-
-        template = None
-        for inter_id in sorted(self.data_loader.intersection_ids)[:2]:
-            action_data = self.data_loader.get_action_consistency_data(
-                inter_id,
-                max_timesteps=10,
-            )
-            if action_data:
-                template = action_data[0][0]
-                break
-        if template is None:
-            return True, []
-
-        green_max = max(
-            1.0,
-            float(self.feature_stats.get("green_vehicle", {}).get("max", 1.0)),
-        )
-        red_max = max(
-            1.0,
-            float(self.feature_stats.get("red_vehicle", {}).get("max", 1.0)),
-        )
-        cases = [
-            ("all_zero", 0.0, 0.0),
-            ("green_max", green_max, 0.0),
-            ("red_max", 0.0, red_max),
-            ("both_max", green_max, red_max),
-            ("mixed_half", green_max * 0.5, red_max * 0.5),
-        ][:max_samples]
-        violations: List[str] = []
-        for name, green, red in cases:
-            state_dict = copy.deepcopy(template)
-            self._set_binary_feature(state_dict, "green_vehicle", green)
-            self._set_binary_feature(state_dict, "red_vehicle", red)
-            try:
-                _, _, keep_q, switch_q = utility_function.compute_binary_action_values(
-                    state_dict,
-                    feature_stats=self.feature_stats,
-                    raise_on_error=True,
-                )
-                if not (np.isfinite(float(keep_q)) and np.isfinite(float(switch_q))):
-                    violations.append(f"Boundary '{name}' produced non-finite binary Q")
+                if binary:
+                    scores = utility_function.compute_binary_action_values(
+                        state, feature_stats=self.feature_stats, raise_on_error=True
+                    )[2:]
+                else:
+                    scores = (utility_function.compute(
+                        state, phase_id=phase, feature_stats=self.feature_stats, raise_on_error=True
+                    ),)
+                if not all(np.isfinite(float(q)) for q in scores):
+                    violations.append(f"Boundary '{name}' produced non-finite Q")
             except Exception as exc:
                 violations.append(f"Boundary '{name}': {type(exc).__name__}: {exc}")
-        return len(violations) == 0, violations
+            if len(violations) >= 8:
+                break
+        return not violations, violations
 
     def _check_zero_demand_minimum_function_utility(
-        self,
-        utility_function: Any,
-        max_samples: int = 25,
-        verbose: bool = False,
+        self, utility_function: Any, max_samples: int = 25, verbose: bool = False
     ) -> Tuple[bool, List[str]]:
-        """Compare zeroed and observed demand on the same phase-level input.
+        """Compare real demand with its zeroed counterpart under fixed phase metadata."""
+        from ppl_tsc.data.preparation import need
+        from ppl_tsc.verification.traffic_cases import BINARY_KEYS
 
-        Appendix A.3 says to zero all demand features for one candidate while
-        keeping non-demand features fixed. In particular, phase_id and
-        current_phase must be identical in both evaluations. Comparing the
-        zeroed phase against a different phase would confound demand with
-        phase-specific utility offsets.
-        """
-        if self.action_mode == "binary_keep_switch" or not (
-            self.data_loader and self.feature_stats
-        ):
-            return True, []
+        self.prepare_source_checks()
+        pairs = self._traffic_cases[2][:max_samples]
+        need(max_samples > 0 and pairs, "No planned zero-demand comparisons")
+        self._zero_checks = 0
+        violations = []
+        options = dict(feature_stats=self.feature_stats, raise_on_error=True)
 
-        keys = [
-            key
-            for key in (
-                "pressure",
-                "num_vehicle",
-                "num_waiting_vehicle",
-                "waiting_time",
-                "sum_waiting_time",
-            )
-            if not self.actual_feature_keys or key in self.actual_feature_keys
-        ]
-        positive_keys = {
-            "num_vehicle",
-            "num_waiting_vehicle",
-            "waiting_time",
-            "sum_waiting_time",
-        } & set(keys)
-        if not positive_keys and "pressure" not in keys:
-            return True, []
+        def compare(label, zero, observed):
+            if not (np.isfinite(zero) and np.isfinite(observed)):
+                violations.append(f"{label}: non-finite demand comparison")
+            elif zero > observed + TOLERANCE:
+                violations.append(f"{label}: zero-demand score {zero:.6g} exceeds observed {observed:.6g}")
+            self._zero_checks += 1
 
-        def has_positive_demand(state: Dict[str, Any]) -> bool:
-            fbd = state.get("features_by_direction") or {}
-            controlled = state.get("controlled_directions") or list(fbd.keys())
-            for direction in controlled:
-                feats = fbd.get(direction) or {}
-                for key in positive_keys:
-                    try:
-                        if float(feats.get(key, 0.0)) > 1e-6:
-                            return True
-                    except (TypeError, ValueError):
-                        continue
-                if "pressure" in keys:
-                    try:
-                        if float(feats.get("pressure", 0.0)) > 1e-6:
-                            return True
-                    except (TypeError, ValueError):
-                        pass
-            return False
-
-        violations: List[str] = []
-        checks = 0
-        tol = 1e-6
-        for inter_id in sorted(self.data_loader.intersection_ids)[:3]:
-            action_data = self.data_loader.get_action_consistency_data(
-                inter_id, max_timesteps=max(50, max_samples)
-            )
-            for item in action_data:
-                state_dict = item[0]
-                for phase_id, source_state in state_dict.items():
-                    if not has_positive_demand(source_state):
-                        continue
-                    observed_state = copy.deepcopy(source_state)
-                    zero_state = copy.deepcopy(source_state)
-                    controlled = zero_state.get("controlled_directions") or list(
-                        (zero_state.get("features_by_direction") or {}).keys()
+        for phase, source in pairs:
+            try:
+                if self.action_mode == "binary_keep_switch":
+                    # Test the same preference differences as the binary monotonicity check.
+                    _, _, keep, switch = utility_function.compute_binary_action_values(source, **options)
+                    for key, sign in zip(BINARY_KEYS, (1, -1)):
+                        if source[phase]["binary_features"][key] <= TOLERANCE:
+                            continue
+                        zero = copy.deepcopy(source)
+                        self._set_binary_feature(zero, key, 0.0)
+                        _, _, k, s = utility_function.compute_binary_action_values(zero, **options)
+                        compare(key, sign * (k - s), sign * (keep - switch))
+                else:
+                    zero = copy.deepcopy(source)
+                    for direction in zero["controlled_directions"]:
+                        features = zero["features_by_direction"][direction]
+                        for key in features:
+                            if key != "pressure" or features[key] > 0.0:
+                                features[key] = 0.0
+                    compare(
+                        f"Phase {phase}",
+                        float(utility_function.compute(zero, phase_id=phase, **options)),
+                        float(utility_function.compute(source, phase_id=phase, **options)),
                     )
-                    zero_fbd = zero_state.setdefault("features_by_direction", {})
-                    for direction in controlled:
-                        feats = zero_fbd.setdefault(direction, {})
-                        for key in keys:
-                            if key != "pressure" or float(feats.get(key, 0.0)) > 0.0:
-                                feats[key] = 0.0
-                    try:
-                        q_zero = float(
-                            utility_function.compute(
-                                zero_state,
-                                phase_id=phase_id,
-                                feature_stats=self.feature_stats,
-                                raise_on_error=True,
-                            )
-                        )
-                        q_observed = float(
-                            utility_function.compute(
-                                observed_state,
-                                phase_id=phase_id,
-                                feature_stats=self.feature_stats,
-                                raise_on_error=True,
-                            )
-                        )
-                    except Exception as exc:
-                        violations.append(
-                            f"Zero-demand comparison for phase {phase_id} raised "
-                            f"{type(exc).__name__}: {exc}"
-                        )
-                        checks += 1
-                        if checks >= max_samples:
-                            return False, violations
-                        continue
-                    if not (np.isfinite(q_zero) and np.isfinite(q_observed)):
-                        violations.append(
-                            f"Zero-demand comparison for phase {phase_id} produced non-finite Q "
-                            f"(zero={q_zero}, observed={q_observed})"
-                        )
-                    elif q_zero > q_observed + tol:
-                        violations.append(
-                            f"Zero-demand phase {phase_id} scored above its observed-demand "
-                            f"counterfactual (Q_zero={q_zero:.6g}, Q_observed={q_observed:.6g})"
-                        )
-                    checks += 1
-                    if checks >= max_samples:
-                        return len(violations) == 0, violations
-        return len(violations) == 0, violations
+            except Exception as exc:
+                violations.append(f"Zero-demand comparison for phase {phase}: {type(exc).__name__}: {exc}")
+        if not self._zero_checks and not violations:
+            violations.append("No zero-demand comparisons executed")
+        return not violations, violations
 
     def prepare_source_checks(self) -> None:
         """Prepare paired source probes before the first candidate/API request."""
         from ppl_tsc.verification.active_phase import plan, _binding
+        from ppl_tsc.verification.traffic_cases import prepare_cases
         from ppl_tsc.data.preparation import SourcePreparationError
 
-        prepared = getattr(self, "_active_phase_prepared", None)
-        if prepared is None or prepared.get("binding") != _binding(self):
-            try:
-                self._active_phase_prepared = plan(self)
-            except (ValueError, TypeError, KeyError) as exc:
-                raise SourcePreparationError(f"Cannot prepare active-phase tests: {exc}") from exc
+        try:
+            binding = _binding(self)
+            if getattr(self, "_prepared_binding", None) != binding:
+                traffic = prepare_cases(self)
+                active = plan(self)
+                self._traffic_cases = traffic
+                self._active_phase_prepared = active
+                self._prepared_binding = binding
+        except (ValueError, TypeError, KeyError) as exc:
+            raise SourcePreparationError(f"Cannot prepare source tests: {exc}") from exc
 
     def _check_active_phase_protection_function_utility(
         self,
@@ -1179,6 +983,7 @@ class ConstraintValidator:
             constraints["zero_demand_minimum"] = {
                 "name": "Zero-positive-demand minimum",
                 "satisfied": zero_valid,
+                "executed_comparisons": self._zero_checks,
                 "details": zero_details,
             }
             active_report = self._last_active_phase_protection

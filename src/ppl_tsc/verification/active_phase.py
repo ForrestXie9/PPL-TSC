@@ -26,10 +26,10 @@ def _binding(validator):
     )
     if hasattr(validator.data_loader, "timesteps"):
         result["source_rows"] = len(validator.data_loader.timesteps)
-    if validator.action_mode in {"phase_argmax", "keep_switch", "auto"}:
-        result["statistics_sha256"] = hashlib.sha256(
-            json.dumps(validator.feature_stats, sort_keys=True, allow_nan=False).encode()
-        ).hexdigest()
+    result["direction_keys"] = tuple(validator.actual_feature_keys)
+    result["statistics_sha256"] = hashlib.sha256(
+        json.dumps(validator.feature_stats, sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
     return result
 
 

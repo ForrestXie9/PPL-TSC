@@ -5,21 +5,21 @@ import json
 
 
 TEMPLATES = {
-    "initialization": """Task: Discover a student utility function that approximates the teacher model's decision behavior. The function Compute_utility(state, phase_id) assigns a utility score to each candidate phase; the phase with the highest score is activated. Prioritize diverse and expressive function structures during initialization.
+    "initialization": """Task: Discover a student utility function that approximates the teacher model's decision behavior. The function compute_utility(state, phase_id=None, feature_stats=None) assigns a utility score to each candidate phase; the phase with the highest score is activated. Prioritize diverse and expressive function structures during initialization.
 
 Context: The available input features are {features}.
 
-Constrains: The implementation must satisfy on {syntactic}, {mathematical}, and {semantic}.
+Constraints: The implementation must satisfy {syntactic}, {mathematical}, and {semantic}.
 
-Output: Provide the complete Python function Compute_utility(state, phase_id) that returns a float utility value, followed by a brief explanation (2–3 sentences) describing the design rationale.""",
-    "evolution": """Task: Evolve an improved offspring utility function from the given parent. The function Compute_utility(state, phase_id) assigns a utility score to each candidate phase; the phase with the highest score is activated. The offspring must be structurally distinct from the parent and combine raw features meaningfully to avoid trivial heuristics.
+Output: Provide the complete Python function compute_utility(state, phase_id=None, feature_stats=None) that returns a float utility value, followed by a brief explanation (2–3 sentences) describing the design rationale.""",
+    "evolution": """Task: Evolve an improved offspring utility function from the given parent. The function compute_utility(state, phase_id=None, feature_stats=None) assigns a utility score to each candidate phase; the phase with the highest score is activated. The offspring must be structurally distinct from the parent and combine raw features meaningfully to avoid trivial heuristics.
 
 Context: The parent function is {parent}. Evaluation information is provided in {evaluation}. The available input features are {features}.
 
 Requirements: Same as in the initialization prompt.
 
 Output: Same as in the initialization prompt.""",
-    "repair": """Task: Repair an invalid utility function that violates specified constraints. The function Compute_utility(state, phase_id) assigns a utility score to each candidate phase; the phase with the highest score is activated. The repaired function must preserve the original behavioral intent as much as possible while strictly satisfying all constraints and eliminating any invalid operations.
+    "repair": """Task: Repair an invalid utility function that violates specified constraints. The function compute_utility(state, phase_id=None, feature_stats=None) assigns a utility score to each candidate phase; the phase with the highest score is activated. The repaired function must preserve the original behavioral intent as much as possible while strictly satisfying all constraints and eliminating any invalid operations.
 
 Context: The function to be repaired is {parent}. The identified constraint violations are detailed in {violations}. The available input features are {features}.
 
@@ -106,7 +106,7 @@ def build_contract(generator):
     ]
     if binary:
         lines += [
-            "Interface: evaluate the same state for actions0=KEEP and1=SWITCH to the cyclic next phase; switch iff Q_SWITCH>Q_KEEP, otherwise KEEP. The template candidate phase means binary action here.",
+            "Interface: evaluate the same state for actions 0=KEEP and 1=SWITCH to the cyclic next phase; switch iff Q_SWITCH>Q_KEEP, otherwise KEEP. The template candidate phase means binary action here.",
             "state={current_phase:int,next_phase:int,binary_features:{green_vehicle:float,red_vehicle:float}}. Traffic values are nonnegative exact green/red lane totals, not direction means; phase_id is the action ID, not the physical phase number.",
         ]
         semantics = "Increasing green_vehicle must not decrease Q_KEEP-Q_SWITCH; increasing red_vehicle must not decrease Q_SWITCH-Q_KEEP, with other inputs fixed. Branch on KEEP/SWITCH, preserving these meanings under physical-phase relabelling; SWITCH does not serve every red direction."
@@ -162,16 +162,16 @@ def build_contract(generator):
         "- Traffic semantics: "
         + semantics
         + " Traffic-dependent response is required; constants/holding-only rules are insufficient. Unused individual inputs, equality and saturation are allowed; no minimum slope, holding bonus or forced switching is required.",
-        "- Numeric safety: import NumPy as np if used; initialize Q=0.0; return float(Q) if np.isfinite(Q) else 0.0. All intermediates/source bundles must be finite; the fallback does not excuse invalid arithmetic. Guard possible zero divisors, remainder, floor division, reciprocal and negative powers. Signed ratio: a/d if abs(d)>1e-8 else 0.0; magnitude scaling: a/max(abs(d),1e-8); adding1/epsilon to signed values is insufficient. sqrt argument>=0, log argument>0; negative-base fractional powers are invalid. Guard transformed inputs and keep code readable.",
+        "- Numeric safety: import NumPy as np if used; initialize Q=0.0; return float(Q) if np.isfinite(Q) else 0.0. All intermediates/source bundles must be finite; the fallback does not excuse invalid arithmetic. Guard possible zero divisors, remainder, floor division, reciprocal and negative powers. Signed ratio: a/d if abs(d)>1e-8 else 0.0; magnitude scaling: a/max(abs(d),1e-8); adding an epsilon to signed values is insufficient. sqrt argument>=0, log argument>0; negative-base fractional powers are invalid. Guard transformed inputs and keep code readable.",
         calibration_contract(generator, mode),
         "Checks/diagnostics sample source/boundary states, not causal traffic effects or all possible states.",
-        "Output: one Python code block with ### Function, complete executable function, then ### Explanation and2–3 rationale sentences.",
+        "Output: one Python code block with ### Function, complete executable function, then ### Explanation and 2–3 rationale sentences.",
     ]
     return "\n".join(lines)
 
 
 def render_template(generator, stage, parent=None, explanation=None, feedback=None):
-    # Fixed manuscript text is unchanged. New information lives in placeholders.
+    # Keep the manuscript structure and use the executable Python signature.
     parent_payload = "\n```python\n" + (parent or "") + "\n```\n"
     if stage != "evolution" and explanation:
         parent_payload += "Design rationale: " + explanation + "\n"

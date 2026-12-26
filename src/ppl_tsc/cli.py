@@ -74,6 +74,7 @@ def _load_local_env(path: Path = ROOT / ".env") -> None:
     """Load local LLM_* variables without overriding the process environment."""
     if not path.is_file():
         return
+    inherited = set(os.environ)
     for line_number, raw_line in enumerate(
         path.read_text(encoding="utf-8").splitlines(),
         start=1,
@@ -92,6 +93,9 @@ def _load_local_env(path: Path = ROOT / ".env") -> None:
         except ValueError as exc:
             raise ValueError(f"Invalid .env value at line {line_number}: {path}") from exc
         value = values[0] if values else ""
+        # Do not combine an inherited key with a host from a different source.
+        if (key.endswith("_HOST") and key[:-5] in inherited) or key + "_HOST" in inherited:
+            continue
         os.environ.setdefault(key, value)
 
 
@@ -648,6 +652,21 @@ def _build_internal_argv(
                 raise ValueError(
                     "The full method requires compatible shared-lane source observations"
                 )
+    # Validate the entire matrix before spending any API budget on its first row.
+    if validate_only or teacher_manifest_value:
+        from ppl_tsc.data.loader import TeacherDataLoader
+        from ppl_tsc.data.preparation import prepare_source
+        from ppl_tsc.search.runner import prepare_verifier
+
+        traffic = _read_json(traffic_config)
+        mode = search.get("action_mode", "auto")
+        for path in teacher_data_paths:
+            loader = TeacherDataLoader(str(path), verbose=False)
+            model_name = loader.get_meta()["model"]
+            features = traffic[model_name]["observation_feature_list"]
+            audit = prepare_source(loader, model_name, features, traffic, mode)
+            prepare_verifier(loader, model_name, features, mode, audit)
+            print(f"{path.name}: {audit['zero_demand_source_samples']} demand samples prepared")
     environment_semantics = json.loads(traffic_config.read_text()).get(
         "waiting_time_semantics", "per_decision"
     )
@@ -682,17 +701,17 @@ def _build_internal_argv(
             )
 
     api_key_env = str(llm.get("api_key_env", "LLM_API_KEY"))
-    api_key = os.getenv(api_key_env, "").strip()
-    from utilities.utils import is_local_api_host
+    from utilities.utils import bound_api_setting, is_local_api_host
     if offline or validate_only:
         api_key = "CACHE_REPLAY_ONLY"
-    elif not api_key and is_local_api_host(endpoint):
-        api_key = ""
-    elif not api_key:
-        raise ValueError(f"API key is missing. Set {api_key_env} before running this experiment.")
+    else:
+        api_key = bound_api_setting(endpoint, api_key_env)
+        if not api_key and not is_local_api_host(endpoint):
+            raise ValueError("API key is missing. Run configure_api.py before starting a search.")
 
     method_project_root = ROOT
     os.environ["LLM_API_KEY"] = api_key
+    os.environ["LLM_API_KEY_HOST"] = endpoint
     os.environ["LLM_REQUEST_PATH"] = request_path
     os.environ["LLM_AUTH_MODE"] = auth_mode
     os.environ["LLM_TEMPERATURE"] = str(temperature)
